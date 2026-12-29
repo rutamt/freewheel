@@ -7,7 +7,8 @@ APP="FreeWheel.app"
 DMG="FreeWheel.dmg"
 STAGING="build/dmg"
 
-./build.sh
+# The download has to run on Intel Macs too.
+ARCHS="arm64 x86_64" ./build.sh
 
 echo "==> Creating $DMG"
 rm -rf "$STAGING" "$DMG"

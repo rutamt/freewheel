@@ -73,6 +73,7 @@ private struct MultitouchAPI {
 final class TrackpadManager {
     static let shared = TrackpadManager()
 
+    private static let touchStateArriving: Int32 = 3
     private static let touchStateMakeTouch: Int32 = 4
     private static let touchStateTouching: Int32 = 5
     private static let tapMaxDuration = 0.30
@@ -90,15 +91,20 @@ final class TrackpadManager {
         var gestureStart: Double?
         var anchors: [FingerAnchor] = []
         var tapRejected = false
+        var swipe = SwipeRecognizer()
+        /// Three or more fingers have been down, and not yet lifted back to one.
+        var multiFinger = false
     }
 
     /// Fired on the main thread.
     var onThreeFingerTap: (() -> Void)?
+    var onSwipe: ((SwipeEvent) -> Void)?
 
     private let api = MultitouchAPI()
     private let lock: UnsafeMutablePointer<os_unfair_lock>
     private var deviceStates: [UInt: DeviceState] = [:]
     private var tapRecognitionEnabled = false
+    private var swipes = SwipeSettings()
 
     private var isRunning = false
     private var deviceList: CFArray?
@@ -118,6 +124,15 @@ final class TrackpadManager {
     var tapEnabled: Bool {
         get { withLock { tapRecognitionEnabled } }
         set { withLock { tapRecognitionEnabled = newValue } }
+    }
+
+    var swipeSettings: SwipeSettings {
+        get { withLock { swipes } }
+        set { withLock { swipes = newValue } }
+    }
+
+    var isMultiFingerTouch: Bool {
+        withLock { swipes.enabled && deviceStates.values.contains { $0.multiFinger } }
     }
 
     var isThreeFingersDown: Bool {
@@ -186,6 +201,19 @@ final class TrackpadManager {
             }
         }
 
+        var swipeEvent: SwipeEvent?
+        if swipes.enabled {
+            // Unlike taps, swipes also count state 3, a finger just arriving.
+            let contacts: [SwipeRecognizer.Contact] = (0..<(touches == nil ? 0 : count)).compactMap { index in
+                let touch = touches![index]
+                guard (Self.touchStateArriving...Self.touchStateTouching).contains(touch.state) else { return nil }
+                return .init(identifier: touch.identifier, x: touch.normalized.position.x, y: touch.normalized.position.y)
+            }
+            if contacts.count >= 3 { state.multiFinger = true }
+            if contacts.count <= 1 { state.multiFinger = false }
+            swipeEvent = state.swipe.update(contacts, timestamp: timestamp, settings: swipes)
+        }
+
         state.fingers = fingers
         deviceStates[deviceID] = state
         os_unfair_lock_unlock(lock)
@@ -193,6 +221,11 @@ final class TrackpadManager {
         if fireTap {
             DispatchQueue.main.async { [weak self] in
                 self?.onThreeFingerTap?()
+            }
+        }
+        if let swipeEvent {
+            DispatchQueue.main.async { [weak self] in
+                self?.onSwipe?(swipeEvent)
             }
         }
     }

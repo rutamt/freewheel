@@ -93,6 +93,7 @@ final class EventTapManager {
     var onToggleIconShortcut: (() -> Void)?
 
     let autoScroll = AutoScrollManager()
+    private var scrollFilter = ScrollFilter()
 
     private let trackpad: TrackpadManager
     private var eventTap: CFMachPort?
@@ -120,7 +121,7 @@ final class EventTapManager {
             .leftMouseDown, .leftMouseDragged, .leftMouseUp,
             .rightMouseDown, .rightMouseDragged, .rightMouseUp,
             .otherMouseDown, .otherMouseDragged, .otherMouseUp,
-            .keyDown,
+            .keyDown, .scrollWheel,
         ]
         let mask = types.reduce(CGEventMask(0)) { $0 | (CGEventMask(1) << $1.rawValue) }
 
@@ -217,6 +218,8 @@ final class EventTapManager {
             if !isSynthesized(event), interceptContinuation(event, isRelease: false) { return nil }
         case .otherMouseUp:
             if !isSynthesized(event), interceptContinuation(event, isRelease: true) { return nil }
+        case .scrollWheel:
+            if filterScroll(event) { return nil }
         case .keyDown:
             if autoScroll.isActive, !isToggleShortcut(event) {
                 stopAutoScroll()
@@ -232,6 +235,31 @@ final class EventTapManager {
             break
         }
         return Unmanaged.passUnretained(event)
+    }
+
+    /// Returns true if the event was consumed.
+    private func filterScroll(_ event: CGEvent) -> Bool {
+        let verdict = scrollFilter.filter(
+            phase: event.getIntegerValueField(.scrollWheelEventScrollPhase),
+            momentumPhase: event.getIntegerValueField(.scrollWheelEventMomentumPhase),
+            multiFinger: trackpad.isMultiFingerTouch && !isFrontmostAppIgnored()
+        )
+        switch verdict {
+        case .pass:
+            return false
+        case .drop:
+            return true
+        case .cancel:
+            event.setIntegerValueField(.scrollWheelEventScrollPhase, value: 8)
+            for field: CGEventField in [
+                .scrollWheelEventDeltaAxis1, .scrollWheelEventDeltaAxis2,
+                .scrollWheelEventPointDeltaAxis1, .scrollWheelEventPointDeltaAxis2,
+                .scrollWheelEventFixedPtDeltaAxis1, .scrollWheelEventFixedPtDeltaAxis2,
+            ] {
+                event.setIntegerValueField(field, value: 0)
+            }
+            return false
+        }
     }
 
     /// Returns true if the event was consumed. Handles a press arriving during auto-scroll,
@@ -403,7 +431,7 @@ final class EventTapManager {
         return !noAutoScrollBundleIDs.contains(bundleID)
     }
 
-    private func isFrontmostAppIgnored() -> Bool {
+    func isFrontmostAppIgnored() -> Bool {
         guard !ignoredBundleIDs.isEmpty,
               let bundleID = NSWorkspace.shared.frontmostApplication?.bundleIdentifier else {
             return false
